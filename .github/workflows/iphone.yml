@@ -1,0 +1,84 @@
+name: YouCar Lite - iPhone IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Generate Xcode project
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f project.yml
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+
+      - name: Build for iPhone without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project YouCarLite.xcodeproj \
+            -scheme YouCarLite \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION=1.0 \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            PRODUCT_BUNDLE_IDENTIFIER="app.youcarlite.r${GITHUB_REPOSITORY_ID}" \
+            INFOPLIST_KEY_UILaunchScreen_Generation=YES \
+            INFOPLIST_KEY_UIApplicationSceneManifest_Generation=YES \
+            build
+
+      - name: Verify device build and package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/YouCarLite.app"
+          test -x "$app/YouCarLite"
+          test "$(plutil -extract DTPlatformName raw -o - "$app/Info.plist")" = iphoneos
+          xcrun lipo "$app/YouCarLite" -verify_arch arm64
+          stage="$(mktemp -d "$RUNNER_TEMP/youcar.XXXXXX")"
+          mkdir "$stage/Payload"
+          cp -R "$app" "$stage/Payload/"
+          cd "$stage"
+          ipa="$RUNNER_TEMP/YouCarLite-unsigned.ipa"
+          zip -q -r -y "$ipa" Payload
+          unzip -tq "$ipa"
+          unzip -Z1 "$ipa" > contents.txt
+          grep -Fxq 'Payload/YouCarLite.app/YouCarLite' contents.txt
+          grep -Fxq 'Payload/YouCarLite.app/Info.plist' contents.txt
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/YouCarLite-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Show next step
+        shell: bash
+        run: |
+          echo '### Файл для iPhone создан' >> "$GITHUB_STEP_SUMMARY"
+          echo 'В разделе **Artifacts** скачайте **YouCarLite-unsigned.ipa**. Перед установкой нужна подпись для вашего iPhone. Эта версия открывает YouTube только на телефоне. Интеграции с CarPlay пока нет.' >> "$GITHUB_STEP_SUMMARY"
